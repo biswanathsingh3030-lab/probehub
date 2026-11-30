@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paste Portal</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --fg: #1b1f24;
+  --muted: #5b6470;
+  --box: #f5f7fa;
+  --border: #c9d1db;
+  --focus: #2563eb;
+  --ok: #15803d;
+  --warn: #b45309;
+  --err: #b91c1c;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1115;
+    --fg: #e6e9ef;
+    --muted: #9aa4b2;
+    --box: #171a21;
+    --border: #2e3440;
+    --focus: #60a5fa;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --err: #f87171;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1115;
+  --fg: #e6e9ef;
+  --muted: #9aa4b2;
+  --box: #171a21;
+  --border: #2e3440;
+  --focus: #60a5fa;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --err: #f87171;
+}
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+main {
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+}
+textarea {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--box);
+  color: var(--fg);
+  padding: 16px;
+  font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+textarea:focus { border-color: var(--focus); }
+textarea::placeholder { color: var(--muted); opacity: 1; }
+#status {
+  min-height: 1.4em;
+  font-size: 14px;
+  color: var(--muted);
+  padding: 0 4px;
+  overflow-wrap: anywhere;
+}
+#status.ok { color: var(--ok); }
+#status.warn { color: var(--warn); }
+#status.err { color: var(--err); }
+@media (max-width: 480px) {
+  textarea { font-size: 16px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <textarea id="box" autofocus spellcheck="false" autocomplete="off" autocapitalize="off"
+    placeholder="Paste or drop anything here. It is saved automatically."
+    aria-label="Paste or drop anything here. It is saved automatically."></textarea>
+  <div id="status" role="status" aria-live="polite">Ready.</div>
+</main>
+<script>
+(function () {
+  "use strict";
+
+  const MAX_BYTES = __MAX_BYTES__;
+  const PREVIEW_CHARS = 2000;
+  const NOTICE_MS = 6000;
+
+  const box = document.getElementById("box");
+  const statusEl = document.getElementById("status");
+
+  // queue[0] is the head. It stays in the queue until the server answers 201.
+  const queue = [];
+  let busy = false;      // a request for queue[0] is in flight
+  let failure = null;    // error text for the failed head item, or null
+  let lastSaved = "";    // e.g. "Saved #12"
+  let notice = null;     // {text, cls} shown for a while (rejections, discards)
+  let noticeTimer = 0;
+
+  function human(n) {
+    if (n < 1024) return n + " B";
+    const units = ["KB", "MB", "GB", "TB"];
+    let v = n / 1024;
+    let i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return (v >= 10 ? Math.round(v) : v.toFixed(1)) + " " + units[i];
+  }
+
+  function makeTextItem(text) {
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    return { blob: blob, name: "", text: text, size: blob.size };
+  }
+
+  function makeFileItem(file) {
+    return { blob: file, name: file.name || "", text: null, size: file.size };
+  }
+
+  function describe(item) {
+    if (item.name) return "“" + item.name + "”";
+    if (item.text !== null) return "pasted text (" + human(item.size) + ")";
+    return "unnamed file (" + human(item.size) + ")";
+  }
+
+  function previewOf(item) {
+    if (item.text !== null) {
+      if (item.text.length <= PREVIEW_CHARS) return item.text;
+      return item.text.slice(0, PREVIEW_CHARS) +
+        "\n\n[... " + (item.text.length - PREVIEW_CHARS) + " more characters]";
+    }
+    return "File: " + (item.name || "(no name)") + "\n" +
+      "Type: " + (item.blob.type || "application/octet-stream") + "\n" +
+      "Size: " + human(item.size);
+  }
+
+  function showNotice(text, cls, ms) {
+    notice = { text: text, cls: cls || "" };
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(function () { notice = null; render(); }, ms || NOTICE_MS);
+    render();
+  }
+
+  function queuedNote() {
+    return queue.length > 1 ? " (" + (queue.length - 1) + " more queued)" : "";
+  }
+
+  function statusFor() {
+    if (failure) {
+      const msg = failure + " Click to retry. Press Esc to discard this item." + queuedNote();
+      return notice
+        ? { text: notice.text + " " + msg, cls: "err" }
+        : { text: msg, cls: "err" };
+    }
+    if (notice) return notice;
+    if (busy && queue.length) {
+      return { text: (lastSaved ? lastSaved + ". " : "") + "Saving " + describe(queue[0]) + "..." + queuedNote(), cls: "" };
+    }
+    if (queue.length) return { text: queue.length + " queued.", cls: "" };
+    if (lastSaved) return { text: lastSaved, cls: "ok" };
+    return { text: "Ready.", cls: "" };
+  }
+
+  function render() {
+    const s = statusFor();
+    statusEl.textContent = s.text;
+    statusEl.className = s.cls;
+  }
+
+  // The textarea only ever mirrors the head item (or stays empty).
+  function showHead() {
+    const want = queue.length ? previewOf(queue[0]) : "";
+    if (box.value !== want) box.value = want;
+  }
+
+  function admit(item) {
+    if (item.size === 0) {
+      showNotice(describe(item) + " is empty, so it was not saved.", "warn");
+      return;
+    }
+    if (item.size > MAX_BYTES) {
+      showNotice(describe(item) + " is " + human(item.size) + ", over the " +
+        human(MAX_BYTES) + " limit. It was not saved.", "warn");
+      return;
+    }
+    queue.push(item);
+    pump();
+  }
+
+  function send(item) {
+    const headers = { "Content-Type": item.blob.type || "application/octet-stream" };
+    if (item.name) headers["X-Filename"] = encodeURIComponent(item.name);
+    let request;
+    try {
+      request = fetch("/api/v1/paste", { method: "POST", headers: headers, body: item.blob });
+    } catch (e) {
+      return Promise.resolve({ ok: false, error: "Could not start the request." });
+    }
+    return request.then(function (res) {
+      if (res.status !== 201) {
+        return { ok: false, error: "The server answered HTTP " + res.status + "." };
+      }
+      return res.json().then(
+        function (body) { return { ok: true, id: body && body.id }; },
+        function () { return { ok: true, id: null }; }
+      );
+    }, function () {
+      return { ok: false, error: "Network error: could not reach the server." };
+    });
+  }
+
+  function pump() {
+    if (!busy && !failure && queue.length) {
+      busy = true;
+      const item = queue[0];
+      send(item).then(function (result) {
+        busy = false;
+        if (result.ok) {
+          queue.shift();
+          lastSaved = result.id != null ? "Saved #" + result.id : "Saved.";
+          showHead();
+          render();
+          pump();
+        } else {
+          failure = result.error;
+          showHead();
+          render();
+        }
+      });
+    }
+    showHead();
+    render();
+  }
+
+  function retry() {
+    if (!failure) return;
+    failure = null;
+    pump();
+  }
+
+  function discardHead() {
+    if (!failure || !queue.length) return;
+    const item = queue.shift();
+    failure = null;
+    showNotice("Discarded " + describe(item) + ". It was NOT saved.", "warn");
+    pump();
+  }
+
+  function collectFiles(dt) {
+    const out = [];
+    if (dt.files && dt.files.length) {
+      for (let i = 0; i < dt.files.length; i++) out.push(dt.files[i]);
+      return out;
+    }
+    if (dt.items) {
+      for (let i = 0; i < dt.items.length; i++) {
+        const it = dt.items[i];
+        if (it.kind === "file") {
+          const f = it.getAsFile();
+          if (f) out.push(f);
+        }
+      }
+    }
+    return out;
+  }
+
+  // Paste: read clipboardData synchronously, then cancel the default so
+  // large content never lands in the textarea.
+  function onPaste(e) {
+    e.preventDefault();
+    const cd = e.clipboardData || window.clipboardData;
+    if (!cd) return;
+    const text = cd.getData("text/plain");
+    if (text) {
+      admit(makeTextItem(text));
+      return;
+    }
+    const files = collectFiles(cd);
+    if (!files.length) {
+      showNotice("The clipboard had nothing that could be saved.", "warn", 3000);
+      return;
+    }
+    files.forEach(function (f) { admit(makeFileItem(f)); });
+  }
+
+  function onDragOver(e) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  }
+
+  function onDrop(e) {
+    e.preventDefault();
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    const files = collectFiles(dt);
+    if (files.length) {
+      files.forEach(function (f) { admit(makeFileItem(f)); });
+      return;
+    }
+    const text = dt.getData("text/plain");
+    if (text) admit(makeTextItem(text));
+  }
+
+  function focusBox() {
+    box.focus();
+  }
+
+  // Typing and deleting are ignored. Paste (Ctrl/Cmd+V) still fires its event.
+  function onKeyDown(e) {
+    if (e.key === "Escape") {
+      if (failure) {
+        e.preventDefault();
+        discardHead();
+      }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key && (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete" || e.key === "Enter")) {
+      e.preventDefault();
+    }
+  }
+
+  box.addEventListener("beforeinput", function (e) { e.preventDefault(); });
+  box.addEventListener("input", showHead);
+  document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("paste", onPaste);
+  document.addEventListener("dragenter", function (e) { e.preventDefault(); });
+  window.addEventListener("dragover", onDragOver);
+  window.addEventListener("drop", onDrop);
+  document.addEventListener("click", function () {
+    retry();
+    focusBox();
+  });
+  window.addEventListener("focus", focusBox);
+  window.addEventListener("beforeunload", function (e) {
+    if (queue.length || busy) {
+      e.preventDefault();
+      e.returnValue = "";
+      return "";
+    }
+  });
+
+  focusBox();
+  render();
+})();
+</script>
+</body>
+</html>

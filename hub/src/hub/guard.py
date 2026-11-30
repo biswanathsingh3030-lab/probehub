@@ -13,6 +13,10 @@ import json
 PROTECTED_PREFIX = "/api/"
 
 
+class _BodyTooLarge(Exception):
+    """Raised from receive() so the app never sees a truncated body."""
+
+
 class Guard:
     def __init__(self, app, token: str, max_body_bytes: int) -> None:
         self.app = app
@@ -39,12 +43,14 @@ class Guard:
 
         async def limited_receive():
             nonlocal received, too_large
+            if too_large:
+                raise _BodyTooLarge()
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > self.max_body_bytes:
                     too_large = True
-                    return {"type": "http.request", "body": b"", "more_body": False}
+                    raise _BodyTooLarge()
             return message
 
         response_started = False
@@ -59,7 +65,15 @@ class Guard:
             response_started = True
             await send(message)
 
-        await self.app(scope, limited_receive, tracking_send)
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except Exception:
+            if not too_large:
+                raise
+            # Endpoint read the body with request.body(), so the overflow propagated here.
+            if not response_started:
+                response_started = True
+                await self._reject(send, 413, "request body too large")
 
     @staticmethod
     async def _reject(send, status: int, detail: str, extra_headers=()):
