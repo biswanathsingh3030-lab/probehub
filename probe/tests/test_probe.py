@@ -88,7 +88,7 @@ def test_send_unreachable_raises():
 def test_cli_once_success_and_failure(fake_hub, capsys):
     url, _ = fake_hub
     assert cli.main(["--hub-url", url, "--probe-id", "p1"]) == 0
-    assert "sent all id=7" in capsys.readouterr().out
+    assert "sent system id=7" in capsys.readouterr().out
     assert cli.main(["--hub-url", "http://127.0.0.1:9", "--probe-id", "p1"]) == 1
 
 
@@ -96,9 +96,9 @@ def test_cli_dry_run_prints_envelope(capsys):
     assert cli.main(["--dry-run", "--probe-id", "p1"]) == 0
     env = json.loads(capsys.readouterr().out)
     assert env["probe_id"] == "p1"
-    assert env["category"] == "all"
+    assert env["category"] == "system"
     assert "hostname" in env["data"]
-    assert "screenshot" in env["data"]
+    assert "screenshot" not in env["data"]
 
 
 def test_send_includes_bearer_token(fake_hub):
@@ -363,6 +363,16 @@ def test_collect_all_still_sends_system_data_when_screenshot_fails():
     assert data["screenshot"]["error"] == "denied"
 
 
-def test_default_category_is_all():
+def test_default_category_is_system():
     from probe.collector import DEFAULT_CATEGORY
-    assert DEFAULT_CATEGORY == "all" and "all" in COLLECTORS
+    assert DEFAULT_CATEGORY == "system" and "all" in COLLECTORS and "screenshot" in COLLECTORS
+
+
+def test_cli_default_category_is_system():
+    assert cli.parse_args([]).category == "system"
+
+
+def test_collect_default_has_no_screenshot_key():
+    data = collect()
+    assert "screenshot" not in data
+    assert data["hostname"]

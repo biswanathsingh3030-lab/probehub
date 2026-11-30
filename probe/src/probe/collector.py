@@ -210,14 +210,15 @@ def collect_all() -> dict[str, Any]:
 
 
 # category name -> collector. Names must match the hub's rule: lowercase [a-z0-9_.-], max 64.
-# "all" is what the probe sends by default; the single-purpose ones stay for debugging.
+# "system" is what the probe sends by default (no screenshots). "all" adds a screenshot
+# and must be requested explicitly with --category all; "screenshot" is for debugging.
 COLLECTORS: dict[str, Callable[[], dict[str, Any]]] = {
     "all": collect_all,
     "system": collect_system,
     "screenshot": collect_screenshot,
 }
 
-DEFAULT_CATEGORY = "all"
+DEFAULT_CATEGORY = "system"
 
 
 def collect(category: str = DEFAULT_CATEGORY) -> dict[str, Any]:

@@ -1,0 +1,35 @@
+# Reverse SSH tunnel that publishes the paste portal on the VPS as http://<vps-ip>:8110.
+# Install on the machine that runs the portal (replace <vps-ip>; the VPS login is whatever
+# account your other autossh tunnels use).
+#
+# VPS: sshd needs `GatewayPorts yes` (or clientspecified). Recommended: `ClientAliveInterval 30` and
+# `ClientAliveCountMax 3`, so a dead connection frees the port quickly.
+# VPS: check the port is free (must print nothing; pick another VPS port if it is used):
+#   ss -tlnp | grep ':8110'
+#   sudo ufw allow 8110/tcp comment 'probehub-portal'
+#
+# This machine:
+#   sudo cp deploy/probehub-portal-tunnel.service.example /etc/systemd/system/probehub-portal-tunnel.service
+#   sudo nano /etc/systemd/system/probehub-portal-tunnel.service     # set <vps-ip>, User, ssh port
+#   sudo systemctl daemon-reload && sudo systemctl enable --now probehub-portal-tunnel
+#
+# Warning: once published, anyone with the address can store content (no auth, plain HTTP).
+#
+# Emergency stop:
+#   sudo systemctl disable --now probehub-portal-tunnel
+#   or on the VPS: sudo ufw delete allow 8110/tcp
+[Unit]
+Description=AutoSSH ProbeHub Portal (VPS 8110 to Local 8110)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=biswalab
+Environment="AUTOSSH_GATETIME=0"
+ExecStart=/usr/bin/autossh -M 0 -N -o "ServerAliveInterval 30" -o "ServerAliveCountMax 3" -o "ExitOnForwardFailure yes" -o "Port 443" -R 8110:localhost:8110 root@<vps-ip>
+
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

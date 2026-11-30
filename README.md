@@ -21,9 +21,12 @@ python -m probe --category screenshot                                        # o
 To run the hub as a service under pm2:
 
 ```bash
-pm2 start ecosystem.config.js   # app name: probehub-hub
+pm2 start ecosystem.config.js   # app names: probehub-hub, probehub-portal
 pm2 save                        # restore it after reboots (needs `pm2 startup` once)
 ```
+
+The paste portal (a web page to paste or drop content into the DB) runs on its own: `python -m hub.portal`
+on `http://127.0.0.1:8110`. Details are in `claude.md` under *Paste portal*.
 
 Endpoints:
 
@@ -34,15 +37,15 @@ Endpoints:
 
 The probe supports multiple data categories via `--category`:
 
-- **`all`** (default): everything in one payload — the `system` metrics at the top level plus a
-  `screenshot` key. Nothing to choose; this is what `python -m probe` and the launchd service send.
-- **`system`**: OS metrics only — hostname, CPU count, memory, disk, load average, uptime
+- **`system`** (default): OS metrics only — hostname, CPU count, memory, disk, load average, uptime
+- **`all`**: everything in one payload — the `system` metrics at the top level plus a `screenshot` key. Opt-in.
 - **`screenshot`**: Captures every connected display and sends them as an array of base64-encoded PNGs: `{"images": [<main display>, <extra monitor>, ...], "count": N, "format": "png", "timestamp": ...}`. On macOS you get one image per monitor (main first). On Linux the whole desktop comes back as a single stitched image. Returns an error dict on other platforms. Size: roughly 0.3–1.4 MiB of base64 per display.
 
 Examples:
 
 ```bash
-python -m probe                         # collect everything and send once (category all)
+python -m probe                         # collect system metrics and send once (category system)
+python -m probe --category all          # system metrics + screenshot, send once
 python -m probe --category system       # system metrics only
 python -m probe --category screenshot   # capture and send one screenshot
 python -m probe --category screenshot --interval 60  # send screenshot every 60 seconds
@@ -74,5 +77,11 @@ curl -i http://<vps-ip>:8100/health
 
 Auth is optional (`HUB_API_TOKEN`) and currently off; there is no TLS yet. Request bodies are capped
 by `HUB_MAX_BODY_BYTES` (10 MiB). Details, setup steps and warnings are in `claude.md` under *Deployment*.
+
+The paste portal is published the same way (`deploy/probehub-portal-tunnel.service.example`) at
+`http://<vps-ip>:8110`. The public hub has neither the page nor the paste endpoint. Anyone with the portal
+address can store content, and the traffic is plain HTTP, so do not paste passwords or keys.
+
+Tunnels and apps restart on their own, including after a reboot; see *Restart and reconnect* in `claude.md`.
 
 See `claude.md` for the design notes and the task list.
